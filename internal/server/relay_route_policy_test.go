@@ -230,6 +230,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"GET /api/v1/topics/{id}/messages/{msgId}/steps":    relayPolicyAllowed,
 	"POST /api/v1/topics/{id}/messages":                 relayPolicyAllowed,
 	"POST /api/v1/topics/{id}/dm":                       relayPolicyLocalOnly,
+	"POST /api/v1/topics/{id}/dm/inbox":                 relayPolicyLocalOnly,
 	"GET /api/v1/peers/topics":                          relayPolicyLocalOnly,
 	"GET /api/v1/peers/topics/{id}":                     relayPolicyLocalOnly,
 	"POST /api/v1/topics/{id}/ping":                     relayPolicyLocalOnly,

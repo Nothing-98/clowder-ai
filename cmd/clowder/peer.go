@@ -29,11 +29,13 @@ func runPeerCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer)
 		return runPeerListCLI(rest, defaultDB, out)
 	case "peek", "show":
 		return runPeerPeekCLI(rest, defaultDB, out)
+	case "inbox":
+		return runPeerInboxCLI(rest, out)
 	case "send":
 		return runPeerSendCLI(rest, defaultDB, stdin, out)
 	default:
 		printPeerUsage(out)
-		return fmt.Errorf("unknown peer subcommand %q (expected: list | peek | send)", sub)
+		return fmt.Errorf("unknown peer subcommand %q (expected: list | peek | inbox | send)", sub)
 	}
 }
 
@@ -41,7 +43,54 @@ func printPeerUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder peer list [--active] [--same-project] [--include-current] [--limit 20] [--json]")
 	fmt.Fprintln(w, "  clowder peer peek <topicId> [--limit 8] [--json]")
+	fmt.Fprintln(w, "  clowder peer inbox [--ack <dmId[,dmId...]>]")
 	fmt.Fprintln(w, "  clowder peer send <toAgent> [--topic <targetTopicId>] <message>")
+}
+
+func runPeerInboxCLI(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("peer inbox", flag.ContinueOnError)
+	fs.SetOutput(out)
+	ack := fs.String("ack", "", "Only acknowledge handled DM IDs (comma-separated); omitting this option is read-only")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: clowder peer inbox [--ack <dmId[,dmId...]>]")
+	}
+	base := strings.TrimRight(os.Getenv("CLOWDER_API_URL"), "/")
+	topic, agent, turn := os.Getenv("CLOWDER_TOPIC_ID"), os.Getenv("CLOWDER_AGENT_ID"), os.Getenv("CLOWDER_MESSAGE_ID")
+	if base == "" || topic == "" || agent == "" || turn == "" {
+		return fmt.Errorf("peer inbox must run inside an active Clowder turn")
+	}
+	body := map[string]any{"agentId": agent, "turnId": turn}
+	if fs.NFlag() > 0 {
+		ids := strings.Split(*ack, ",")
+		for i, id := range ids {
+			ids[i] = strings.TrimSpace(id)
+			if ids[i] == "" {
+				return fmt.Errorf("expected non-empty DM IDs")
+			}
+		}
+		body["ack"] = ids
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(base+"/api/v1/topics/"+url.PathEscape(topic)+"/dm/inbox", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return parsePeerHTTPError("peer inbox", resp.StatusCode, data)
+	}
+	var result engine.PeerInboxResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
 }
 
 func resolvePeerAPIURL(flagVal, defaultDB string) string {
@@ -382,7 +431,7 @@ func postPeerDM(apiURL, targetTopic, originTopic, sender, toAgent, content strin
 	case "steered":
 		fmt.Fprintf(out, "已实时注入 %s 当前执行步骤（steered）\n", targetLabel)
 	case "queued":
-		fmt.Fprintf(out, "本次未能实时注入，已排入 %s 私聊队列（queued；本轮结束后立即处理）\n", targetLabel)
+		fmt.Fprintf(out, "本次未能实时注入，已排入 %s 私聊队列（queued；对方可在安全节点通过 peer inbox 查收，否则按队列顺序处理）\n", targetLabel)
 	case "woken":
 		fmt.Fprintf(out, "已唤醒空闲中的 %s 处理私聊（woken；仅记录在私聊折叠区，回复默认不回公屏；如需公屏派单请用 handoff）\n", targetLabel)
 	default:
