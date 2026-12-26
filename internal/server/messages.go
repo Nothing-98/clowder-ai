@@ -427,6 +427,24 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, res)
 }
 
+func (s *Server) handlePeerInbox(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AgentID string   `json:"agentId"`
+		TurnID  string   `json:"turnId"`
+		Ack     []string `json:"ack,omitempty"`
+	}
+	if err := decodeJSONWithLimit(r, &body, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := s.engine.PeerInbox(r.Context(), r.PathValue("id"), body.AgentID, body.TurnID, body.Ack)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleListPeerTopics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	parseBool := func(v string) bool {

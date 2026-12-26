@@ -203,6 +203,7 @@ func (s *Server) registerTopicInteractionRoutes() {
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages/{msgId}/steps", s.handleGetMessageSteps)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dm", s.handleSendPeerDM)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/dm/inbox", s.handlePeerInbox)
 	s.mux.HandleFunc("GET /api/v1/peers/topics", s.handleListPeerTopics)
 	s.mux.HandleFunc("GET /api/v1/peers/topics/{id}", s.handlePeekPeerTopic)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/ping", s.handlePingHuman)

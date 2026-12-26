@@ -26,6 +26,7 @@ type runSegment struct {
 	routingNote            string
 	msg                    store.Message
 	initialSeq             int64
+	initialMessageID       string // Fixed CLI turn identity even after a public steer splits the segment.
 	sb                     *streamBuffer
 	hasProgress            bool
 	didSplit               bool
@@ -66,6 +67,7 @@ func newRunSegment(eng *Engine, slot *agentSlot, task queuedTask, msg store.Mess
 		routingNote:       task.routingNote,
 		msg:               msg,
 		initialSeq:        msg.Seq,
+		initialMessageID:  msg.ID,
 		activeEventMeta:   cloneEventMeta(msg.EventMeta),
 		sb:                sb,
 		allMsgIDs:         []string{msg.ID},

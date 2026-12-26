@@ -17,12 +17,13 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-func TestPeerCLIListPeekSend(t *testing.T) {
+func startPeerCLI(t *testing.T, handler func(context.Context, runtime.RunRequest, func(runtime.Event))) (*engine.Engine, *store.Store) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "peer-cli.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
 
 	ctx := context.Background()
 	for _, a := range []store.Agent{
@@ -35,25 +36,29 @@ func TestPeerCLIListPeekSend(t *testing.T) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	reg.Register("mock", &runtime.MockRunner{
-		Handler: func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收到，已处理"})
-		},
-	})
+	reg.Register("mock", &runtime.MockRunner{Handler: handler})
 	eng := engine.New(st, reg)
 	srv := server.New(st, eng, reg)
-	defer srv.Close()
-
+	t.Cleanup(func() { srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { eng.CancelAll(); eng.Wait() })
 	eng.SetCLIEnv(ts.URL, "clowder", "")
+	t.Setenv("CLOWDER_API_URL", ts.URL)
+	return eng, st
+}
+
+func TestPeerCLIListPeekSend(t *testing.T) {
+	eng, st := startPeerCLI(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收到，已处理"})
+	})
+	ctx := t.Context()
 
 	proj, _ := st.EnsureProject(ctx, "clowder-ai", t.TempDir())
 	topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "话题A"}, []string{proj.ID})
 	topicB, _ := st.CreateTopic(ctx, store.Topic{Title: "话题B"}, []string{proj.ID})
 	_, _ = st.CreateMessage(ctx, store.Message{TopicID: topicB.ID, SenderType: store.SenderUser, Content: "请帮忙检查登录模块"})
 
-	t.Setenv("CLOWDER_API_URL", ts.URL)
 	t.Setenv("CLOWDER_TOPIC_ID", topicA.ID)
 	t.Setenv("CLOWDER_AGENT_ID", "claude")
 
@@ -218,5 +223,55 @@ func TestPeerSendCLIDoubleDashPreservesDashMessage(t *testing.T) {
 	}
 	if len(gotContents) != 3 || gotTo[0] != "codex" || gotContents[0] != "- 进展 1" || gotTo[1] != "codex" || gotContents[1] != "--help" {
 		t.Fatalf("unexpected peer send payloads: to=%v contents=%v", gotTo, gotContents)
+	}
+}
+
+func TestPeerInboxCLIActiveTurn(t *testing.T) {
+	ready, release := make(chan string, 1), make(chan struct{})
+	eng, st := startPeerCLI(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		ready <- req.Env["CLOWDER_MESSAGE_ID"]
+		select {
+		case <-ctx.Done():
+			return
+		case <-release:
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+	})
+	topic, err := st.CreateTopic(t.Context(), store.Topic{Title: "inbox"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PostUserMessage(t.Context(), engine.PostInput{TopicID: topic.ID, Content: "@codex start"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOWDER_TOPIC_ID", topic.ID)
+	t.Setenv("CLOWDER_AGENT_ID", "codex")
+	select {
+	case turn := <-ready:
+		t.Setenv("CLOWDER_MESSAGE_ID", turn)
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn not started")
+	}
+	dm, err := eng.SendPeerDM(t.Context(), engine.PeerDMInput{TopicID: topic.ID, FromAgentID: "claude", ToAgentID: "codex", Content: "pause rollout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runPeerCLI([]string{"inbox"}, "", nil, &out); err != nil || !strings.Contains(out.String(), dm.Message.ID) || !strings.Contains(out.String(), "pause rollout") {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	out.Reset()
+	if err := runPeerCLI([]string{"inbox", "--ack", dm.Message.ID}, "", nil, &out); err != nil || !strings.Contains(out.String(), "acknowledged") {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	for _, id := range []string{"", dm.Message.ID} {
+		if err := runPeerCLI([]string{"inbox", "--ack", id}, "", nil, &out); err == nil {
+			t.Fatal("blank or stale acknowledgement accepted")
+		}
+	}
+	close(release)
+	eng.Wait()
+	if len(ready) != 0 {
+		t.Fatal("acknowledged DM started another turn")
 	}
 }
