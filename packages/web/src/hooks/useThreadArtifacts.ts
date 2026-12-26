@@ -6,6 +6,7 @@
 
 import { projectThreadWorks, type ThreadArtifactDTO, type ThreadArtifactsResponse } from '@cat-cafe/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChatMessage } from '../stores/chat-types';
 import { apiFetch } from '../utils/api-client';
 import { useThreadLiveness, useThreadMessages } from './useThreadScopedSelectors';
 
@@ -40,33 +41,40 @@ function sourceCoverage(result: ThreadArtifactsResponse, view?: 'works') {
   };
 }
 
+// History is immutable. Only compare the material payload of replaced messages,
+// including same-count rich block edits, without serializing streamed text.
+function worksSourceChanged(before: ChatMessage[], after: ChatMessage[]): boolean {
+  if (before === after) return false;
+  if (before.length !== after.length) return true;
+  return after.some((next, index) => {
+    const prev = before[index];
+    if (prev === next) return false;
+    if (prev.id !== next.id || prev.timestamp !== next.timestamp || prev.isStreaming !== next.isStreaming) return true;
+    if (
+      prev.extra?.rich !== next.extra?.rich &&
+      JSON.stringify(prev.extra?.rich) !== JSON.stringify(next.extra?.rich)
+    ) {
+      return true;
+    }
+    if (prev.contentBlocks === next.contentBlocks) return false;
+    return (
+      JSON.stringify(prev.contentBlocks?.filter((block) => block.type !== 'text') ?? []) !==
+      JSON.stringify(next.contentBlocks?.filter((block) => block.type !== 'text') ?? [])
+    );
+  });
+}
+
 /** Refresh original source projections on material/completion and owner changes, never streamed text tokens. */
 export function useWorksSourceRefresh(threadId: string | undefined, enabled: boolean, refetch: () => void) {
   const messages = useThreadMessages(enabled ? (threadId ?? null) : null);
   const { hasActive } = useThreadLiveness(enabled ? (threadId ?? null) : null);
-  const materialKey = useMemo(
-    () =>
-      JSON.stringify([
-        hasActive,
-        messages.map((message) => [
-          message.id,
-          message.timestamp,
-          message.isStreaming,
-          message.extra?.rich,
-          message.contentBlocks?.filter((block) => block.type !== 'text'),
-        ]),
-      ]),
-    [messages, hasActive],
-  );
-  const previous = useRef({ threadId, materialKey, enabled });
+  const previous = useRef({ threadId, messages, hasActive, enabled });
   useEffect(() => {
-    const changed =
-      previous.current.enabled &&
-      previous.current.threadId === threadId &&
-      previous.current.materialKey !== materialKey;
-    previous.current = { threadId, materialKey, enabled };
-    if (enabled && changed) refetch();
-  }, [enabled, materialKey, threadId, refetch]);
+    const before = previous.current;
+    previous.current = { threadId, messages, hasActive, enabled };
+    if (!enabled || !before.enabled || before.threadId !== threadId) return;
+    if (before.hasActive !== hasActive || worksSourceChanged(before.messages, messages)) refetch();
+  }, [enabled, messages, hasActive, threadId, refetch]);
   useEffect(() => {
     if (!enabled) return;
     window.addEventListener('cat-cafe:entrusted-work-projection-invalidated', refetch);
