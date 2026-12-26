@@ -19,6 +19,7 @@ import {
 } from "../lib/mobileSyncReconcile";
 import {
   applyTopicStreamEvent,
+  applyTopicStreamEvents,
   reconcileTopicMessagesSnapshot,
   stabilizeReconciledMessages,
   type TopicStreamEvent,
@@ -201,8 +202,7 @@ function applyBatchedTopicStreamFlush(params: {
   if (events.length > 0) {
     setTopicMessages((prev) => {
       if (prev.topicId !== topicId) return prev;
-      let nextItems = prev.items;
-      for (const ev of events) nextItems = applyTopicStreamEvent(nextItems, ev);
+      const nextItems = applyTopicStreamEvents(prev.items, events);
       if (nextItems === prev.items) return prev;
       const nextOldestSeq = minPositiveSeq(nextItems) || prev.oldestSeq;
       onStableItemsUpdated?.(nextItems, prev.hasMore);

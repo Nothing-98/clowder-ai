@@ -243,15 +243,53 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
   }
 }
 
+/**
+ * Replay a frame in wire order. Index the timeline lazily from the live tail
+ * and copy it only on the first real edit. Structural events may sort or
+ * replace rows, so never reuse an index (or mutate their result) across them.
+ */
+export function applyTopicStreamEvents(items: Message[], events: TopicStreamEvent[]): Message[] {
+  if (events.length === 0) return items;
+  if (events.length === 1) return applyTopicStreamEvent(items, events[0]);
+
+  let next = items;
+  let cursor = next.length;
+  let copied = false;
+  const positions = new Map<string, number>();
+  for (const ev of events) {
+    if (ev.type === "message_created" || ev.type === "message_done" || ev.type === "message_deleted") {
+      next = applyTopicStreamEvent(next, ev);
+      positions.clear();
+      cursor = next.length;
+      copied = false;
+      continue;
+    }
+
+    const id = ev.type === "delta" ? ev.delta.messageId : ev.data.messageId;
+    while (!positions.has(id) && cursor > 0) {
+      cursor--;
+      positions.set(next[cursor].id, cursor);
+    }
+    const index = positions.get(id);
+    if (index === undefined) continue;
+    // Reuse the single-event revision and tool ordering rules on just this row.
+    const current = next[index];
+    const [updated] = applyTopicStreamEvent([current], ev);
+    if (updated === current) continue;
+    if (!copied) {
+      next = next.slice();
+      copied = true;
+    }
+    next[index] = updated;
+  }
+  return next;
+}
+
 export function reconcileTopicMessagesSnapshot(
   snapshot: Message[],
   bufferedEvents: TopicStreamEvent[],
 ): Message[] {
-  let next = sortTimelineMessages(snapshot);
-  for (const ev of bufferedEvents) {
-    next = applyTopicStreamEvent(next, ev);
-  }
-  return next;
+  return applyTopicStreamEvents(sortTimelineMessages(snapshot), bufferedEvents);
 }
 
 function canReuseMessageSnapshot(prev: Message, next: Message): boolean {

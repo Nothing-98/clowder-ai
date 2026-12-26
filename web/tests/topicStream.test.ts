@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Message } from "../src/lib/api.ts";
 import {
   applyTopicStreamEvent,
+  applyTopicStreamEvents,
   reconcileTopicMessagesSnapshot,
   sortTimelineMessages,
   stabilizeReconciledMessages,
@@ -382,4 +383,48 @@ test("stabilizeReconciledMessages reuses unchanged message & array identities an
   assert.equal(withNew[0], m1);
   assert.equal(withNew[1], m2);
   assert.equal(withNew[2], m3);
+});
+
+test("frame reduction matches ordered replay across agents, stale revisions and timeline changes", () => {
+  const seed = [makeMsg({ id: "a", seq: 1 }), makeMsg({ id: "b", seq: 2 })];
+  const delta = (messageId: string, rev: number): TopicStreamEvent => ({
+    type: "delta", delta: { messageId, agentId: messageId, kind: "text", text: "!", rev },
+  });
+  const event = { type: "tool_use", id: "t", status: "pending", toolName: "read", timestamp: "" } as const;
+  const events: TopicStreamEvent[] = [
+    delta("missing", 1), delta("b", 1), delta("b", 1),
+    { type: "tool_event", data: { messageId: "a", agentId: "a", rev: 1, event } },
+    { type: "tool_progress", data: { messageId: "a", agentId: "a", rev: 2, toolUseId: "t", output: "ok" } },
+    { type: "delta", delta: { messageId: "b", agentId: "b", kind: "thinking", text: "plan", rev: 2 } },
+    { type: "message_deleted", messageId: "a" },
+    delta("a", 3), delta("b", 3),
+    { type: "message_created", message: makeMsg({ id: "a", seq: 3 }) },
+    delta("a", 1), delta("b", 4),
+    { type: "message_done", message: makeMsg({ id: "b", seq: 2, status: "complete", content: "final" }) },
+    delta("b", 5), delta("a", 2),
+  ];
+  for (let i = 0; i <= events.length; i++) {
+    const prefix = events.slice(0, i);
+    assert.deepEqual(applyTopicStreamEvents(seed, prefix), prefix.reduce(applyTopicStreamEvent, seed));
+  }
+  assert.equal(seed[0].content, "");
+  assert.equal(seed[1].content, "");
+  const next = applyTopicStreamEvents(seed, [delta("a", 2), delta("a", 3)]);
+  assert.equal(next[1], seed[1]);
+  assert.equal(applyTopicStreamEvents(next, [delta("a", 2), delta("missing", 1)]), next);
+});
+
+test("a burst of updates does not revisit every historical message per delta", () => {
+  let reads = 0;
+  const history = Array.from({ length: 200 }, (_, i) => ({
+    ...makeMsg({ seq: i, status: "complete" }),
+    get id() { reads++; return String(i); },
+  }));
+  const seed = [...history, makeMsg({ id: "tail", seq: 201 })];
+  const events = Array.from({ length: 64 }, (_, i): TopicStreamEvent => ({
+    type: "delta", delta: { messageId: "tail", agentId: "a", kind: "text", text: "x", rev: i + 1 },
+  }));
+  const result = applyTopicStreamEvents(seed, events);
+  assert.equal(result.at(-1)?.content, "x".repeat(64));
+  assert.ok(reads <= history.length, "expected at most one scan of old IDs");
 });
