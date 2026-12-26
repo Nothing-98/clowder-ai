@@ -160,5 +160,35 @@ for (const disposition of ['next_work', 'continue_current']) {
     assert.equal(queue.list(thread.id, owner).length, 6);
     const replay = queue.list(thread.id, owner).find((entry) => entry.payload.content === 'mail payload');
     assert.equal(replay.delivery.authorIntentByTarget.opus.requested, disposition);
+
+    // A directed correction can override the preference for this message only.
+    const override = disposition === 'next_work' ? 'continue_current' : 'next_work';
+    const post = (payload) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/callbacks/post-message',
+        headers: { 'x-invocation-id': auth.invocationId, 'x-callback-token': auth.callbackToken },
+        payload: { content: 'correct the running task', messageDisposition: override, ...payload },
+      });
+    saveMessageDispositionPreference(projectRoot, { scope: 'global', disposition });
+    for (const invalid of [
+      {},
+      { targetCats: ['opus'], coordination: { phase: 'terminal' } },
+      { targetCats: ['opus'], messageDisposition: 'cancel' },
+    ]) {
+      const rejected = await post(invalid);
+      assert.equal(rejected.statusCode, 400, rejected.body);
+    }
+    const directed = { targetCats: ['opus'], clientMessageId: 'directed-correction' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await post(directed);
+      assert.equal(response.statusCode, 200, response.body);
+    }
+    const after = queue.list(thread.id, owner);
+    assert.equal(after.length, 7, 'invalid requests and retries must not create work');
+    const intent = after.find((entry) => entry.payload.content === 'correct the running task').delivery
+      .authorIntentByTarget.opus;
+    assert.equal(intent.requested, override);
+    assert.equal(intent.boundParentInvocationId, override === 'continue_current' ? 'exact-ingress-parent' : undefined);
   });
 }

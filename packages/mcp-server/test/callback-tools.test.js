@@ -154,6 +154,23 @@ describe('MCP Callback Tools', () => {
     assert.equal(fetchCalls, 0);
   });
 
+  test('directed corrections round-trip through the projected post_message schema', async () => {
+    const { handlePostMessage, projectPostMessageInputSchema } = await import('../dist/tools/callback-tools.js');
+    let body;
+    globalThis.fetch = async (_url, options) => {
+      body = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ status: 'ok' }) };
+    };
+    for (const principal of ['invocation', 'agent-key']) {
+      const field = projectPostMessageInputSchema(principal).messageDisposition;
+      assert.equal(field.safeParse('cancel').success, false);
+      for (const choice of ['next_work', 'continue_current']) {
+        await handlePostMessage({ content: 'update', targetCats: ['opus'], messageDisposition: field.parse(choice) });
+        assert.equal(body.messageDisposition, choice);
+      }
+    }
+  });
+
   test('handlePostMessage calls API with correct body', async () => {
     const { handlePostMessage } = await import('../dist/tools/callback-tools.js');
 

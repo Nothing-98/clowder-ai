@@ -6,7 +6,7 @@ import { resolveFailedResponseReturn } from './a2a-failure-callers.js';
  * message. There is no direct routeExecution fallback.
  */
 
-import type { CatId, RoutingQueueAdmissionReceiptV1 } from '@cat-cafe/shared';
+import type { CatId, MessageWorkDisposition, RoutingQueueAdmissionReceiptV1 } from '@cat-cafe/shared';
 import type { ActionSuccessorFence } from '../domains/ball-custody/ActionSuccessorAdmissionService.js';
 import type { InvocationQueue, QueueEntry } from '../domains/cats/services/agents/invocation/InvocationQueue.js';
 import {
@@ -113,6 +113,7 @@ export async function appendA2ASourceWithLedgerAdmission(
   message: AppendMessageInput,
   options: {
     plan: A2AFanoutAdmissionPlan;
+    messageDisposition?: MessageWorkDisposition;
     onQueueEntriesAdmitted?: (entries: readonly QueueEntry[]) => void;
     ownerAuthProvenance: OwnerAuthProvenance;
     parentInvocationId?: string;
@@ -149,6 +150,7 @@ export async function appendA2ASourceWithLedgerAdmission(
     content: message.content,
     sourceCategory: 'a2a',
     targetCats: [...options.plan.acceptedTargetCats],
+    ...(options.messageDisposition ? { messageDisposition: options.messageDisposition } : {}),
     intent: 'execute',
     autoExecute: true,
     a2aParentInvocationId: options.parentInvocationId,

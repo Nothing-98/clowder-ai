@@ -1040,7 +1040,7 @@ export interface CallbackRoutesOptions {
   };
 }
 
-const postMessageSchema = z.object({
+const postMessageBaseSchema = z.object({
   searchAnswer: messageSearchAnswerAttachmentSchema.optional(),
   content: z.string().min(1).max(50000),
   contextAttachments: VersionBoundContextAttachmentsSchema.optional(),
@@ -1054,6 +1054,7 @@ const postMessageSchema = z.object({
     .optional(),
   clientMessageId: z.string().min(1).max(200).optional(),
   targetCats: z.array(z.string().min(1)).optional(),
+  messageDisposition: z.enum(['continue_current', 'next_work']).optional(),
   // F246 Phase B: effect-class for cross-thread dispatch (assign_work → Approval Hub)
   effectClass: z.enum(['fyi', 'coordinate', 'investigate', 'assign_work']).optional(),
   // F167 Phase R: explicit lifecycle transition; id normally server-minted/inherited.
@@ -1083,6 +1084,21 @@ const postMessageSchema = z.object({
   // F246 Workstream 2: authority proposed for later operator promotion.
   proposedAction: actionSuccessorMetadataSchema.optional(),
 });
+
+// Only ordinary directed posts may override the shared Queue preference.
+// Structured dispatch and review flows keep their existing delivery contracts.
+const postMessageSchema = postMessageBaseSchema.refine(
+  (post) =>
+    !post.messageDisposition ||
+    (!!post.targetCats?.length &&
+      !post.action &&
+      !post.proposedAction &&
+      !post.coordination &&
+      !post.localReviewVerdict &&
+      !post.cloudReturnBinding &&
+      !post.effectClass),
+  { path: ['messageDisposition'], message: 'messageDisposition requires an ordinary directed post with targetCats' },
+);
 
 const threadContextQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
@@ -1941,6 +1957,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
             appendInput,
             {
               plan: a2aAdmissionPlan,
+              ...(parsed.data.messageDisposition ? { messageDisposition: parsed.data.messageDisposition } : {}),
               ownerAuthProvenance: 'unknown',
             },
           );
@@ -2323,6 +2340,10 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
     // handles still fall through to the existing routing_warnings /
     // allExplicitFailed path (Codex P2 round 1 close).
     const isCrossThread = effectiveThreadId !== actor.threadId;
+    if (isCrossThread && parsed.data.messageDisposition) {
+      reply.status(400);
+      return { error: 'messageDisposition is only available for same-thread posts' };
+    }
     let taskHandoff:
       | import('../domains/ball-custody/OrdinaryTaskHandoffContract.js').OrdinaryTaskHandoffRequest
       | undefined;
@@ -3635,6 +3656,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
           appendInput,
           {
             plan: a2aAdmissionPlan,
+            ...(parsed.data.messageDisposition ? { messageDisposition: parsed.data.messageDisposition } : {}),
             ownerAuthProvenance: record.ownerAuthProvenance,
             parentInvocationId: record.parentInvocationId,
             callerTraceContext: record.traceContext,

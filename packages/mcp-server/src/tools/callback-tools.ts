@@ -408,6 +408,13 @@ export const postMessageInputSchema = {
         'F182: disabled cats are dropped (soft degradation) — check routing_warnings in response for cat_disabled entries and read alternatives[] to find replacements. ' +
         'Response always includes message field (human-readable routing summary).',
     ),
+  messageDisposition: z
+    .enum(['continue_current', 'next_work'])
+    .optional()
+    .describe(
+      'Ordinary same-thread posts with targetCats only. Use continue_current for a correction to work in progress ' +
+        '(best effort, queues if unsupported or idle, never cancels), next_work for a separate task. Omit to inherit preferences.',
+    ),
   coordination: z
     .object({
       phase: z
@@ -987,6 +994,7 @@ async function _executePostMessage(
     replyTo?: string | undefined;
     clientMessageId?: string | undefined;
     targetCats?: string[] | undefined;
+    messageDisposition?: 'continue_current' | 'next_work' | undefined;
     agentKeyCatId?: string | undefined;
     effectClass?: 'fyi' | 'coordinate' | 'investigate' | 'assign_work' | undefined;
     coordination?:
@@ -1049,6 +1057,7 @@ async function _executePostMessage(
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           clientMessageId: input.clientMessageId ?? randomUUID(),
           ...(input.targetCats?.length ? { targetCats: input.targetCats } : {}),
+          ...(input.messageDisposition ? { messageDisposition: input.messageDisposition } : {}),
           ...(input.effectClass ? { effectClass: input.effectClass } : {}),
           ...(input.coordination ? { coordination: input.coordination } : {}),
           ...(input.localReviewVerdict ? { localReviewVerdict: input.localReviewVerdict } : {}),
@@ -1163,6 +1172,7 @@ export async function handlePostMessage(
     replyTo?: string | undefined;
     clientMessageId?: string | undefined;
     targetCats?: string[] | undefined;
+    messageDisposition?: 'continue_current' | 'next_work' | undefined;
     effectClass?: 'fyi' | 'coordinate' | 'investigate' | undefined;
     coordination?:
       | { phase: 'active' | 'terminal'; id?: string | undefined; subjectRef?: string | undefined }
